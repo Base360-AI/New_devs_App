@@ -83,9 +83,16 @@ const queryClient = new QueryClient({
 });
 
 // Create persister using localforage (IndexedDB)
+const QUERY_CACHE_KEY = "REACT_QUERY_OFFLINE_CACHE";
 const persister = createSyncStoragePersister({
   storage: localforage as any,
+  key: QUERY_CACHE_KEY,
 });
+
+async function clearQueryCaches(): Promise<void> {
+  queryClient.clear();
+  await localforage.removeItem(QUERY_CACHE_KEY);
+}
 
 function AppWrapper() {
   // Initialize localStorage manager on app startup
@@ -117,7 +124,7 @@ function AppWrapper() {
         resetOnPropsChange={true}
       >
         <Router>
-          <AuthProvider>
+          <AuthProvider clearQueryCaches={clearQueryCaches}>
             <AppProvider>
               <ToastProvider>
                 <PersistQueryClientProvider

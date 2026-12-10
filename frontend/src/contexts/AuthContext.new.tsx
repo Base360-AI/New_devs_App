@@ -16,6 +16,11 @@ interface EnhancedUser extends User {
   tenant_id?: string;
 }
 
+interface AuthProviderProps {
+  children: React.ReactNode;
+  clearQueryCaches?: () => Promise<void>;
+}
+
 interface AuthContextType {
   user: EnhancedUser | null;
   isLoading: boolean;
@@ -36,7 +41,7 @@ export const useAuth = () => {
   return context;
 };
 
-export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const AuthProvider: React.FC<AuthProviderProps> = ({ children, clearQueryCaches }) => {
   const [user, setUser] = useState<EnhancedUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -286,17 +291,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       authOptimizer.clearSession();
       console.log('[AuthContext] Session recovery cleared');
 
-      // 4. Sign out from Supabase
+      // 4. Clear in-memory and persisted query caches
+      await clearQueryCaches?.();
+      console.log('[AuthContext] Query caches cleared');
+
+      // 5. Sign out from Supabase
       await supabase.auth.signOut();
       console.log('[AuthContext] Supabase sign out completed');
 
-      // 5. Update local state
+      // 6. Update local state
       setUser(null);
       setIsAuthenticated(false);
 
       console.log('[AuthContext] Logout completed successfully');
 
-      // 6. Redirect to login page immediately
+      // 7. Redirect to login page immediately
       setTimeout(() => {
         // Clear flag AFTER redirect starts
         (window as any).__isLoggingOut = false;
@@ -313,6 +322,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sessionPersistenceManager.stop();
         sessionRecovery.clearStoredSession();
         authOptimizer.clearSession();
+        await clearQueryCaches?.();
       } catch (e) {
         console.error('[AuthContext] Error clearing sessions:', e);
       }
