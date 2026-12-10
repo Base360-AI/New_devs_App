@@ -10,6 +10,11 @@ interface Property {
 const Dashboard: React.FC = () => {
   const [properties, setProperties] = useState<Property[]>([]);
   const [selectedProperty, setSelectedProperty] = useState('');
+  const [selectedDate, setSelectedDate] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  });
+  const [selectedYear, selectedMonth] = selectedDate.split('-').map(Number);
   const [loadingProperties, setLoadingProperties] = useState(true);
   const [propertiesError, setPropertiesError] = useState('');
 
@@ -55,6 +60,23 @@ const Dashboard: React.FC = () => {
                 </p>
               </div>
 
+              <div className="flex flex-col sm:flex-row gap-4">
+              {/* Date Selector (revenue is shown for the month of the chosen date) */}
+              <div className="flex flex-col sm:items-end">
+                <label className="text-xs font-medium text-gray-700 mb-1">Select Date</label>
+                <input
+                  type="date"
+                  min="1970-01-01"
+                  value={selectedDate}
+                  onChange={(e) => {
+                    // Ignore incomplete values (e.g. a year still being typed)
+                    const value = e.target.value;
+                    if (value && Number(value.split('-')[0]) >= 1970) setSelectedDate(value);
+                  }}
+                  className="block w-full sm:w-auto px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 text-sm"
+                />
+              </div>
+
               {/* Property Selector */}
               <div className="flex flex-col sm:items-end">
                 <label className="text-xs font-medium text-gray-700 mb-1">Select Property</label>
@@ -75,11 +97,18 @@ const Dashboard: React.FC = () => {
                   ))}
                 </select>
               </div>
+              </div>
             </div>
           </div>
 
           <div className="space-y-6">
-            {selectedProperty && <RevenueSummary propertyId={selectedProperty} />}
+            {selectedProperty && (
+              <RevenueSummary
+                propertyId={selectedProperty}
+                month={selectedMonth}
+                year={selectedYear}
+              />
+            )}
           </div>
         </div>
       </div>

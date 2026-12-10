@@ -1,36 +1,46 @@
+import asyncio
 from datetime import datetime
 from decimal import Decimal
 from typing import Dict, Any, List
 
-async def calculate_monthly_revenue(property_id: str, month: int, year: int, db_session=None) -> Decimal:
-    """
-    Calculates revenue for a specific month.
-    """
 
-    start_date = datetime(year, month, 1)
-    if month < 12:
-        end_date = datetime(year, month + 1, 1)
-    else:
-        end_date = datetime(year + 1, 1, 1)
-        
-    print(f"DEBUG: Querying revenue for {property_id} from {start_date} to {end_date}")
+async def calculate_monthly_revenue(property_id: str, month: int, year: int, db_session=None, *, tenant_id: str) -> Decimal:
+    """
+    Calculates revenue for a specific month, where the month is defined in
+    the property's own timezone (properties.timezone).
+    """
+    import psycopg2
+    from app.config import settings
 
-    # SQL Simulation (This would be executed against the actual DB)
+    if not 1 <= month <= 12:
+        raise ValueError(f"Invalid month: {month}")
+
+    # Month boundaries are midnight on the 1st in the property's own timezone,
+    # converted to absolute instants so they compare correctly with the
+    # timestamptz check_in_date column.
     query = """
-        SELECT SUM(total_amount) as total
-        FROM reservations
-        WHERE property_id = $1
-        AND tenant_id = $2
-        AND check_in_date >= $3
-        AND check_in_date < $4
+        SELECT COALESCE(SUM(r.total_amount), 0)
+        FROM reservations r
+        JOIN properties p
+          ON p.id = r.property_id AND p.tenant_id = r.tenant_id
+        WHERE r.property_id = %(property_id)s
+          AND r.tenant_id = %(tenant_id)s
+          AND r.check_in_date >= (make_timestamp(%(year)s, %(month)s, 1, 0, 0, 0) AT TIME ZONE p.timezone)
+          AND r.check_in_date < ((make_timestamp(%(year)s, %(month)s, 1, 0, 0, 0) + INTERVAL '1 month') AT TIME ZONE p.timezone)
     """
-    
-    # In production this query executes against a database session.
-    # result = await db.fetch_val(query, property_id, tenant_id, start_date, end_date)
-    # return result or Decimal('0')
-    
-    return Decimal('0') # Placeholder for now until DB connection is finalized
+    params = {"property_id": property_id, "tenant_id": tenant_id, "month": month, "year": year}
 
+    def run_query() -> Decimal:
+        with psycopg2.connect(settings.database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(query, params)
+                row = cur.fetchone()
+                return Decimal(row[0]) if row else Decimal('0')
+
+    return await asyncio.to_thread(run_query)
+
+
+# unused function
 async def calculate_total_revenue(property_id: str, tenant_id: str) -> Dict[str, Any]:
     """
     Aggregates revenue from database.
