@@ -1468,6 +1468,17 @@ export class SecureAPIClient {
     return this.request<any>(`/api/v1/dashboard/summary?${queryParams}`, requestOptions);
   }
 
+  /**
+   * Get all properties for the authenticated user's tenant
+   */
+  async getProperties() {
+    return this.request<{
+      tenant_id: string;
+      count: number;
+      properties: { id: string; tenant_id: string; name: string; timezone: string; created_at: string }[];
+    }>('/api/v1/properties');
+  }
+
   async uploadCompanyLogo(logo_url: string) {
     return this.request<any>('/api/v1/company-settings/logo', {
       method: 'POST',
