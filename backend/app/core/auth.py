@@ -5,7 +5,6 @@ from typing import Optional, List
 from datetime import datetime
 import logging
 import hashlib
-import asyncio
 from ..database import supabase
 from ..models.auth import AuthenticatedUser, Permission
 from ..config import settings
@@ -83,7 +82,7 @@ async def authenticate_request(
     # Check cache first
     if token_hash in auth_cache:
         cached_data = auth_cache[token_hash]
-        if datetime.now().timestamp() - cached_data["timestamp"] < CACHE_DURATION:
+        if datetime.now().timestamp() < cached_data["expires_at"]:
             cached_user = cached_data["user"]
             # If not, force a refresh to get proper tenant isolation
             if not cached_user.tenant_id:
@@ -98,10 +97,9 @@ async def authenticate_request(
             # Remove expired cache entry
             del auth_cache[token_hash]
 
-    logger.info(f"AUTH: Starting authentication - Token hash: {token_hash}, Token preview: {token[:20]}...")
+    expires_at = start_time.timestamp() + CACHE_DURATION
 
     try:
-        logger.debug(f"AUTH: Verifying token with Supabase - Token: {token[:20]}...")
 
         # Verify token - handle both Supabase tokens and custom JWT tokens
         try:
@@ -111,7 +109,8 @@ async def authenticate_request(
                     token, 
                     settings.secret_key, 
                     algorithms=["HS256"],
-                    audience="authenticated"  # Accept tokens with aud: "authenticated"
+                    audience="authenticated",
+                    options={"require_exp": True, "require_aud": True},
                 )
                 logger.info(f"AUTH: Successfully decoded custom JWT token for {payload.get('email')}")
                 
@@ -125,9 +124,12 @@ async def authenticate_request(
                         self.raw_app_metadata = payload.get('app_metadata', {})
                         
                 user = MockUser(payload)
+                expires_at = min(expires_at, int(payload["exp"]))
                 
             except JWTError:
-                # If custom JWT fails, try Supabase auth
+                # Never fall back to the unverified challenge client.
+                if not (settings.supabase_url and settings.supabase_service_role_key):
+                    raise
                 response = supabase.auth.get_user(token)
                 user = response.user
                 
@@ -248,25 +250,13 @@ async def authenticate_request(
         logger.info(f"AUTH: User cities from users_city table: {user_cities}")
         logger.info(f"AUTH: Admin status: {is_admin} - city access will be determined by endpoint logic")
 
-        # Use the comprehensive tenant resolver
-        logger.info(f"==================== TENANT ID EXTRACTION ====================")
-        logger.info(f"User: {user.email} (ID: {user.id})")
-
-        # Use TenantResolver for comprehensive tenant resolution
-        tenant_id = await TenantResolver.resolve_tenant_id(token=token, user_id=user.id, user_email=user.email)
-
-        # If we found a tenant_id and it's not in the user's metadata, update it for next time
-        current_tenant_in_metadata = None
-        if hasattr(user, "raw_app_metadata") and user.raw_app_metadata:
-            current_tenant_in_metadata = user.raw_app_metadata.get("tenant_id")
-        elif hasattr(user, "app_metadata") and user.app_metadata:
-            current_tenant_in_metadata = user.app_metadata.get("tenant_id")
-
-        if tenant_id and current_tenant_in_metadata != tenant_id:
-            logger.info(f"Updating user metadata with tenant_id for future requests...")
-            asyncio.create_task(TenantResolver.update_user_tenant_metadata(user.id, tenant_id))
-
-        logger.info(f"==================== TENANT ID EXTRACTION END ====================")
+        # Local identities are enrolled explicitly. For a configured provider,
+        # use only active server-side membership, never user-editable metadata.
+        tenant_id = await TenantResolver.resolve_tenant_id(user.id, user.email)
+        if not tenant_id and len(set(tenant_ids)) == 1:
+            tenant_id = tenant_ids[0]
+        if not tenant_id:
+            raise HTTPException(status_code=403, detail="Tenant access denied")
 
         auth_user = AuthenticatedUser(
             id=user.id,
@@ -280,12 +270,12 @@ async def authenticate_request(
         # Cache the authentication result
         auth_cache[token_hash] = {
             "user": auth_user,
-            "timestamp": datetime.now().timestamp(),
+            "expires_at": expires_at,
         }
 
         # Clean up old cache entries (keep cache size manageable)
         current_time = datetime.now().timestamp()
-        expired_keys = [k for k, v in auth_cache.items() if current_time - v["timestamp"] > CACHE_DURATION]
+        expired_keys = [k for k, v in auth_cache.items() if current_time >= v["expires_at"]]
         for key in expired_keys:
             del auth_cache[key]
 
@@ -510,7 +500,9 @@ async def verify_token_ws(token: str) -> Optional[AuthenticatedUser]:
 
         # Use the comprehensive tenant resolver (same as regular auth)
         logger.info(f"WS_AUTH: Resolving tenant for user {user.email}")
-        tenant_id = await TenantResolver.resolve_tenant_id(token=token, user_id=user.id, user_email=user.email)
+        tenant_id = await TenantResolver.resolve_tenant_id(user.id, user.email)
+        if not tenant_id:
+            return None
 
         auth_user = AuthenticatedUser(
             id=user.id,
