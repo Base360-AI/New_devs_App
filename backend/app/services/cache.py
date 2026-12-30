@@ -1,29 +1,37 @@
-import json
-import redis.asyncio as redis
-from typing import Dict, Any
-import os
+from urllib.parse import quote
 
-# Initialize Redis client (typically configured centrally).
-redis_client = redis.Redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0"))
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-async def get_revenue_summary(property_id: str, tenant_id: str) -> Dict[str, Any]:
-    """
-    Fetches revenue summary, utilizing caching to improve performance.
-    """
-    cache_key = f"revenue:{property_id}"
-    
-    # Try to get from cache
-    cached = await redis_client.get(cache_key)
-    if cached:
-        return json.loads(cached)
-    
-    # Revenue calculation is delegated to the reservation service.
-    from app.services.reservations import calculate_total_revenue
-    
-    # Calculate revenue
-    result = await calculate_total_revenue(property_id, tenant_id)
-    
-    # Cache the result for 5 minutes
-    await redis_client.setex(cache_key, 300, json.dumps(result))
-    
-    return result
+from app.core.redis_client import redis_client
+from app.services.reservations import RevenueSummary, calculate_monthly_revenue
+
+
+async def get_revenue_summary(
+    session: AsyncSession,
+    *,
+    tenant_id: str,
+    property_id: str,
+    timezone: str,
+    year: int,
+    month: int,
+) -> RevenueSummary:
+    """Look up an already authorized property. Never read old property-only keys."""
+    key = (
+        f"revenue:v2:{quote(tenant_id, safe='')}:{quote(property_id, safe='')}:"
+        f"{year:04d}-{month:02d}:{quote(timezone, safe='')}"
+    )
+    scope = dict(
+        tenant_id=tenant_id, property_id=property_id, timezone=timezone, year=year, month=month
+    )
+    # The shared Redis client treats outages as misses. Reject stale or malformed data too.
+    cached = await redis_client.get(key)
+    if isinstance(cached, dict) and all(cached.get(k) == v for k, v in scope.items()):
+        try:
+            return RevenueSummary.model_validate(cached, strict=True)
+        except ValidationError:
+            pass
+
+    summary = await calculate_monthly_revenue(session, **scope)
+    await redis_client.set(key, {**scope, **summary.model_dump()}, ttl=300)
+    return summary

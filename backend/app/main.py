@@ -15,6 +15,7 @@ import os
 import time
 
 from app.core.redis_client import redis_client
+from .core.database_pool import engine
 from .api.v1 import (
     users_lightning,
     cities,
@@ -107,9 +108,9 @@ async def lifespan(app: FastAPI):
         logger.warning(f"Redis initialization warning: {e}")
         # Continue without Redis - will use fallback
 
-    # Start cache invalidation listener (only if Redis is connected)
+    listener = None
     if redis_client.is_connected:
-        asyncio.create_task(cache_invalidation_listener())
+        listener = asyncio.create_task(cache_invalidation_listener())
         logger.info("🔄 Cache invalidation listener task created")
     else:
         logger.info("ℹ️ Redis not connected - cache invalidation will work locally only (single worker mode)")
@@ -122,6 +123,12 @@ async def lifespan(app: FastAPI):
     yield
     # Shutdown
     logger.info("Shutting down...")
+
+    if listener:
+        listener.cancel()
+        await asyncio.gather(listener, return_exceptions=True)
+    await redis_client.close()
+    await engine.dispose()
 
     # Shutdown async processor
     await async_processor.shutdown()

@@ -2,10 +2,8 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, EmailStr
 from typing import Optional, Dict, Any
 from ...database import supabase
-from ...core.tenant_resolver import TenantResolver
 from ...models.auth import Permission
 import logging
-import hashlib
 from datetime import datetime, timedelta
 import jwt
 from ...config import settings
@@ -99,26 +97,23 @@ async def login(request: LoginRequest):
                 }
             )
         
-        # For other users, check if they exist in the database
-        # This is a simplified auth - in production you'd check password hashes
+        # An email match alone cannot authenticate a user. Only an explicitly
+        # configured provider can authorize accounts outside the demo fixtures.
+        if not (settings.supabase_url and settings.supabase_anon_key):
+            raise HTTPException(status_code=401, detail="Invalid credentials")
         try:
-            # Check if user exists in Supabase auth
-            user_result = supabase.auth.admin.list_users()
-            users = user_result if hasattr(user_result, '__iter__') else []
-            
-            user = None
-            for u in users:
-                if u.email and u.email.lower() == email:
-                    user = u
-                    break
-                    
-            if not user:
-                logger.warning(f"[LOGIN] User not found: {email}")
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Invalid credentials"
-                )
-            
+            from supabase import create_client
+
+            # Do not replace the shared service client's session with a user's.
+            client = create_client(settings.supabase_url, settings.supabase_anon_key)
+            try:
+                result = client.auth.sign_in_with_password({"email": email, "password": request.password})
+            except Exception:
+                raise HTTPException(status_code=401, detail="Invalid credentials") from None
+            user = result.user
+            if not user or not result.session:
+                raise HTTPException(status_code=401, detail="Invalid credentials")
+
             # Get user permissions
             permissions_response = (
                 supabase.service.table("user_permissions")
@@ -143,21 +138,14 @@ async def login(request: LoginRequest):
                 (user.app_metadata and user.app_metadata.get("role") == "admin")
             )
             
-            # Resolve tenant ID
-            tenant_id = await TenantResolver.resolve_tenant_id(user_id=user.id, user_email=user.email)
-            
-            # Create JWT token
-            user_data = {
-                "id": user.id,
-                "email": user.email,
-                "is_admin": is_admin,
-                "tenant_id": tenant_id,
-                "exp": datetime.utcnow() + timedelta(hours=24),
-                "aud": "authenticated"
-            }
-            
-            token = jwt.encode(user_data, settings.secret_key, algorithm="HS256")
-            
+            memberships = (supabase.service.table("user_tenants").select("tenant_id")
+                           .eq("user_id", user.id).eq("is_active", True).execute())
+            tenants = {row["tenant_id"] for row in memberships.data if row.get("tenant_id")}
+            if len(tenants) != 1:
+                raise HTTPException(status_code=403, detail="Tenant access denied")
+            tenant_id = tenants.pop()
+            token = result.session.access_token
+
             logger.info(f"[LOGIN] Success for {email}")
             
             return LoginResponse(

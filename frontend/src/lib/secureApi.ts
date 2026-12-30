@@ -36,6 +36,21 @@ const getBackendUrl = () => {
 
 const BACKEND_URL = getBackendUrl();
 
+export interface DashboardProperty {
+  id: string;
+  name: string;
+  timezone: string;
+}
+
+export interface DashboardSummary {
+  property_id: string;
+  total_revenue: string;
+  currency: string;
+  reservations_count: number;
+  year: number;
+  month: number;
+}
+
 export class TenantIsolationError extends Error {
   constructor(message: string) {
     super(message);
@@ -548,6 +563,11 @@ export class SecureAPIClient {
     const timestamp = new Date().toISOString();
     console.log(`[API REQUEST] ${timestamp} - ${method} ${endpoint}`);
 
+    // A no-store request must also bypass the in-memory cache and pending requests.
+    if (options.cache === 'no-store') {
+      return this.executeRequest<T>(endpoint, options, null, false);
+    }
+
     // Create a tenant-isolated unique key for this request
     const tenantId = await this.getTenantId();
 
@@ -753,7 +773,7 @@ export class SecureAPIClient {
         }
 
         // Don't retry on specific errors
-        if (error instanceof TenantIsolationError) {
+        if (options.signal?.aborted || error instanceof TenantIsolationError) {
           throw error;
         }
 
@@ -1449,23 +1469,21 @@ export class SecureAPIClient {
   }
 
   // ============= DASHBOARD API =============
-  /**
-   * Get dashboard summary with optional simulation header
-   */
-  async getDashboardSummary(propertyId: string, options?: { simulatedTenant?: string, timestamp?: number }) {
-    const queryParams = new URLSearchParams({ property_id: propertyId });
-    if (options?.timestamp) {
-      queryParams.append('_t', options.timestamp.toString());
-    }
+  getDashboardProperties(signal: AbortSignal) {
+    return this.request<DashboardProperty[]>('/api/v1/dashboard/properties', {
+      cache: 'no-store', signal,
+    });
+  }
 
-    const requestOptions: RequestInit = {};
-    if (options?.simulatedTenant) {
-      requestOptions.headers = {
-        'X-Simulated-Tenant': options.simulatedTenant
-      };
-    }
-
-    return this.request<any>(`/api/v1/dashboard/summary?${queryParams}`, requestOptions);
+  getDashboardSummary(propertyId: string, year: number, month: number, signal: AbortSignal) {
+    const params = new URLSearchParams({
+      property_id: propertyId,
+      year: String(year),
+      month: String(month),
+    });
+    return this.request<DashboardSummary>(`/api/v1/dashboard/summary?${params}`, {
+      cache: 'no-store', signal,
+    });
   }
 
   async uploadCompanyLogo(logo_url: string) {
