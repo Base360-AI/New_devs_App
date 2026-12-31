@@ -14,6 +14,7 @@ import logging
 import os
 import time
 
+from app.core.database_pool import db_pool
 from app.core.redis_client import redis_client
 from .api.v1 import (
     users_lightning,
@@ -119,7 +120,12 @@ async def lifespan(app: FastAPI):
     async_processor.start_background_cleanup()
     logger.info("Async processor background cleanup started")
 
-    yield
+    await db_pool.initialize()
+    try:
+        yield
+    finally:
+        await db_pool.close()
+
     # Shutdown
     logger.info("Shutting down...")
 
