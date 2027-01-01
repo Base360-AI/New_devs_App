@@ -19,7 +19,7 @@ export const RevenueSummary: React.FC<RevenueSummaryProps> = ({ propertyId = 'pr
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
 
-    const activeTenant = debugTenant || 'candidate';
+    const activeTenant = debugTenant || '';
 
     useEffect(() => {
         const fetchRevenue = async () => {
