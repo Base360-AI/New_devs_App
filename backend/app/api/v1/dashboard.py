@@ -19,11 +19,11 @@ async def get_dashboard_summary(
     
     revenue_data = await get_revenue_summary(property_id, tenant_id, month, year)
     
-    total_revenue_float = float(revenue_data['total'])
+    total_revenue = revenue_data['total']  # exact string, e.g. "2250.00"
     
     return {
         "property_id": revenue_data['property_id'],
-        "total_revenue": total_revenue_float,
+        "total_revenue": total_revenue,
         "currency": revenue_data['currency'],
         "reservations_count": revenue_data['count']
     }
