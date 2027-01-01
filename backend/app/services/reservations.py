@@ -31,7 +31,7 @@ async def calculate_monthly_revenue(property_id: str, month: int, year: int, db_
     
     return Decimal('0') # Placeholder for now until DB connection is finalized
 
-async def calculate_total_revenue(property_id: str, tenant_id: str) -> Dict[str, Any]:
+async def calculate_total_revenue(property_id: str, tenant_id: str, month: int = None, year: int = None) -> Dict[str, Any]:
     """
     Aggregates revenue from database.
     """
@@ -48,20 +48,33 @@ async def calculate_total_revenue(property_id: str, tenant_id: str) -> Dict[str,
                 # Use SQLAlchemy text for raw SQL
                 from sqlalchemy import text
                 
-                query = text("""
-                    SELECT 
-                        property_id,
-                        SUM(total_amount) as total_revenue,
-                        COUNT(*) as reservation_count
-                    FROM reservations 
-                    WHERE property_id = :property_id AND tenant_id = :tenant_id
-                    GROUP BY property_id
-                """)
-                
-                result = await session.execute(query, {
-                    "property_id": property_id, 
-                    "tenant_id": tenant_id
-                })
+                sql = """
+                    SELECT
+                        COUNT(*) AS reservation_count,
+                        COALESCE(SUM(r.total_amount), 0) AS total_revenue
+                    FROM reservations r
+                    JOIN properties p
+                      ON p.id = r.property_id
+                     AND p.tenant_id = r.tenant_id
+                    WHERE r.property_id = :property_id
+                      AND r.tenant_id = :tenant_id
+                """
+                params = {"property_id": property_id, "tenant_id": tenant_id}
+
+                if month and year:
+                    start_date = datetime(year, month, 1)
+                    if month < 12:
+                        end_date = datetime(year, month + 1, 1)
+                    else:
+                        end_date = datetime(year + 1, 1, 1)
+                    sql += """
+                      AND (r.check_in_date AT TIME ZONE p.timezone) >= :start_date
+                      AND (r.check_in_date AT TIME ZONE p.timezone) <  :end_date
+                    """
+                    params["start_date"] = start_date
+                    params["end_date"] = end_date
+
+                result = await session.execute(text(sql), params)
                 row = result.fetchone()
                 
                 if row:
